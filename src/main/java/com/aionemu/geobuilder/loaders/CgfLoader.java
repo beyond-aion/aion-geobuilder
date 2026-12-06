@@ -50,7 +50,7 @@ public class CgfLoader {
         if (materialNamesAndIds.putIfAbsent(materialName, materialId) != null)
           throw new IllegalArgumentException(materialName + " is already registered");
         String materialSkillName = material.getChildText("skill_name");
-        if (materialSkillName != null || materialName.equalsIgnoreCase("mat_abyss_castle_shield"))
+        if (materialSkillName != null || materialName.equalsIgnoreCase("mat_abyss_castle_shield") || materialName.equalsIgnoreCase("mat_nobreathing"))
           useSkillMaterialIds.add(materialId);
       }
     }
