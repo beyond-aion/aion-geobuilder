@@ -278,6 +278,7 @@ public class CgfLoader {
     bb.get(nameBytes);
     String name = new String(nameBytes, StandardCharsets.UTF_8);
     name = name.substring(0, name.indexOf('\0'));
+    result.name = name;
     result.matType = bb.getInt();
 
     int multiCount = 0;
@@ -400,13 +401,8 @@ public class CgfLoader {
 
       int matIdx = bb.getInt();
       CgfMaterialData material = materialDataByChunkId.get(materialIdx.get(matIdx));
-      if (isMaterialCollideable(material) || isUseSkillMaterial(material.materialId)) {
-        if (isUseSkillMaterial(material.materialId) || material.materialId >= 6 && material.materialId <= 9) {
-          result.indices.computeIfAbsent(matIdx, k -> new ArrayList<>()).add(meshFace);
-        } else {
-          result.indices.computeIfAbsent(0, k -> new ArrayList<>()).add(meshFace);
-        }
-      }
+      if (isMaterialCollideable(material) || isUseSkillMaterial(material.materialId))
+        result.indices.computeIfAbsent(matIdx, k -> new ArrayList<>()).add(meshFace);
       bb.position(bb.position() + 4); //skip smoothing group
     }
     return result;
@@ -444,7 +440,7 @@ public class CgfLoader {
   }
 
   public void traverseNodes(List<MeshData> meshes) {
-    traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), new Vector3(1, 1, 1), null);
+    traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), new Vector3(1, 1, 1), null, hasCollidableSkillMaterialFaces(nodes));
     for (CgfBoneAnimData bone : bones) {
       for (CgfBoneEntity entity : bone.bones) {
         Matrix4f matrix = new Matrix4f(entity.matrix[0], entity.matrix[1], entity.matrix[2], 0f,
@@ -462,7 +458,8 @@ public class CgfLoader {
     }
   }
 
-  private void traverseNodesInternal(int recursiveDepth, List<MeshData> meshes, List<CgfNodeData> nodes, Vector3 objOrigin, Vector3 parentScale, Matrix4f parentMatrix) {
+  private void traverseNodesInternal(int recursiveDepth, List<MeshData> meshes, List<CgfNodeData> nodes, Vector3 objOrigin, Vector3 parentScale,
+    Matrix4f parentMatrix, boolean hasCollidableSkillMaterialFaces) {
     for (CgfNodeData node : nodes) {
 
       Vector3 locPos = new Vector3(node.position.x + objOrigin.x, node.position.y + objOrigin.y, node.position.z + objOrigin.z); //node.position;
@@ -479,7 +476,7 @@ public class CgfLoader {
           if (node.isGroupHead) {
             locPos = new Vector3(locPos.x / node.scale.x, locPos.y / node.scale.y, locPos.z / node.scale.z);
           }
-          traverseNodesInternal(recursiveDepth + 1, meshes, node.children, locPos, node.scale, tMatrix);
+          traverseNodesInternal(recursiveDepth + 1, meshes, node.children, locPos, node.scale, tMatrix, hasCollidableSkillMaterialFaces);
         }
         continue;
       }
@@ -501,7 +498,10 @@ public class CgfLoader {
           meshData.vertices = vertices;
           meshData.faces = face.getValue();
 
-          CgfMaterialData matData = materialDataByChunkId.get(materialIdx.get(face.getKey()));
+          CgfMaterialData matData = getFaceMaterial(face.getKey());
+          boolean isInvisible = matData.name.contains("(NoDraw)");
+          if (isUseSkillMaterial(matData.materialId) && !matData.isCollision && (isInvisible || hasCollidableSkillMaterialFaces))
+            continue; // invisible ones can't be touched, visible ones are covered by the model's collidable skill material faces
           if (isUseSkillMaterial(matData.materialId)) {
             if (!isMaterialCollideable(matData) || matData.materialId >= 14 && matData.materialId <= 16) { // exception for abyss core & abyss bases
               meshData.collisionIntention = 0;
@@ -520,6 +520,36 @@ public class CgfLoader {
         }
       }
     }
+  }
+
+  /**
+   * Models with a visible effect surface (e.g. fire on magma) mostly come with an invisible collidable copy that has the material the effect really
+   * applies (lava for that magma). Retail's server geo has only collidable faces, so it drops visible surfaces without such a copy as well. We keep
+   * those on purpose, so visible lava without collision still burns.
+   */
+  private boolean hasCollidableSkillMaterialFaces(List<CgfNodeData> nodes) {
+    for (CgfNodeData node : nodes) {
+      if (node.helper != null) {
+        if (node.helper.helperType == 1 && node.children != null && hasCollidableSkillMaterialFaces(node.children))
+          return true;
+        continue;
+      }
+      if (node.mesh == null || node.material == null)
+        continue;
+      for (Integer faceMaterialIndex : node.mesh.indices.keySet()) {
+        CgfMaterialData matData = getFaceMaterial(faceMaterialIndex);
+        if (matData.isCollision && isUseSkillMaterial(matData.materialId))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A face's material index points into the file's list of single materials, also for nodes with a multi material.
+   */
+  private CgfMaterialData getFaceMaterial(int faceMaterialIndex) {
+    return materialDataByChunkId.get(materialIdx.get(faceMaterialIndex));
   }
 
   public int getCollidableMaterialId(CgfNodeData node) {
