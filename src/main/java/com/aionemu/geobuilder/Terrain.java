@@ -44,9 +44,9 @@ public class Terrain {
         int y = i % heightmapYSize * heightmapUnitSize;
         throw new IOException("Encountered reserved value " + z + " at x: " + x + " y: " + y);
       }
-      int materialIndex = Byte.toUnsignedInt(landMapH32.get());
+      int materialIndex = landMapH32.get() & 0x3F;
       boolean isTerrainCutout = materialIndex == 0x3F;
-      byte materialId = isTerrainCutout ? 0 : materialIds[materialIndex];
+      byte materialId = isTerrainCutout || materialIndex >= materialIds.length ? 0 : materialIds[materialIndex];
       if (!allTerrainMaterials && !CgfLoader.isUseSkillMaterial(Byte.toUnsignedInt(materialId)))
         materialId = 0;
       if (materialId != 0 && !hasMaterials)

@@ -293,7 +293,7 @@ public class AionLevelsProcessor {
 
     Element mission = rootNode.getChild("Missions").getChild("Mission");
     level.missionPath = Objects.requireNonNull(mission.getAttributeValue("File"));
-    level.useTerrain = mission.getChild("LevelOption").getChild("Initialize").getAttribute("Render_Terrain").getIntValue() != 0;
+    level.useTerrain = mission.getChild("LevelOption").getChild("Initialize").getAttribute("Render_Terrain").getFloatValue() != 0;
   }
 
   private void processPakFile(PakFile pakFile, String fileName, LevelData level, ThrowingConsumer<ByteBuffer> consumer) {
