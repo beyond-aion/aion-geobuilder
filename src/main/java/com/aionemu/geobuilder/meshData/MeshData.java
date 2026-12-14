@@ -68,14 +68,16 @@ public class MeshData {
   }
 
   private void sortVertices() {
-    Map<Vector3, Integer> oldIndexByVertex = new HashMap<>();
-    for (int i = 0; i < vertices.size(); i++) {
-      oldIndexByVertex.put(vertices.get(i), i);
+    Integer[] order = new Integer[vertices.size()];
+    for (int i = 0; i < order.length; i++) {
+      order[i] = i;
     }
-    vertices.sort(null);
+    Arrays.sort(order, Comparator.comparing(vertices::get));
+    List<Vector3> sortedVertices = new ArrayList<>(vertices.size());
     int[] newIndices = new int[vertices.size()];
-    for (int i = 0; i < vertices.size(); i++) {
-      newIndices[oldIndexByVertex.get(vertices.get(i))] = i;
+    for (int i = 0; i < order.length; i++) {
+      sortedVertices.add(vertices.get(order[i]));
+      newIndices[order[i]] = i;
     }
     for (MeshFace face : faces) {
       face.v0 = newIndices[face.v0];
@@ -95,6 +97,7 @@ public class MeshData {
     if (o == null || getClass() != o.getClass()) return false;
     MeshData m = (MeshData) o;
     return materialId == m.materialId && collisionIntention == m.collisionIntention && vertices.equals(m.vertices) && faces.equals(m.faces);
+    vertices = sortedVertices;
   }
 
   @Override

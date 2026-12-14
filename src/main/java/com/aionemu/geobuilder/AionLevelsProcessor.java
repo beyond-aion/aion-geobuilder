@@ -401,21 +401,21 @@ public class AionLevelsProcessor {
   private void createTerrains(Path outputFolder, List<LevelData> levels) {
     log.info("Generating terrain files" + (disableOxipng ? '\r' : " using oxipng optimization"));
     Set<String> skipped = ConcurrentHashMap.newKeySet();
-    Map<ShortBuffer, Terrain.Heightmap> heightmaps = new ConcurrentHashMap<>();
-    Map<ByteBuffer, Terrain.Heightmap> materials = new ConcurrentHashMap<>();
+    Map<TerrainKey<ShortBuffer>, Terrain.Heightmap> heightmaps = new ConcurrentHashMap<>();
+    Map<TerrainKey<ByteBuffer>, Terrain.Heightmap> materials = new ConcurrentHashMap<>();
     levels.parallelStream().forEach(level -> {
       if (!level.useTerrain) {
         skipped.add(level.levelId);
         return;
       }
-      heightmaps.compute(level.terrain.heightmap, (k, heightmap) -> {
+      heightmaps.compute(new TerrainKey<>(level.terrain.heightmapXSize, level.terrain.heightmapYSize, level.terrain.heightmap), (k, heightmap) -> {
         if (heightmap == null)
           heightmap = level.terrain.createHeightmap();
         heightmap.fileNames.add(level.levelId);
         return heightmap;
       });
       if (level.terrain.materials != null) {
-        materials.compute(level.terrain.materials, (k, matmap) -> {
+        materials.compute(new TerrainKey<>(level.terrain.heightmapXSize, level.terrain.heightmapYSize, level.terrain.materials), (k, matmap) -> {
           if (matmap == null)
             matmap = level.terrain.createMaterialmap();
           matmap.fileNames.add(level.levelId);
@@ -635,10 +635,14 @@ public class AionLevelsProcessor {
             List<MeshData> meshes2 = new ArrayList<>();
             loaderState2.traverseNodes(meshes2);
             String doorNameSecondaryState = name + "_state2";
-            if (meshes2.size() > 0 && availableMeshes.putIfAbsent(doorNameSecondaryState, meshes2) == null) {
+            if (!meshes2.isEmpty() && availableMeshes.putIfAbsent(doorNameSecondaryState, meshes2) == null) {
               if (BrushLstLoader.EVENT_MESHES.contains(name))
                 meshes2.forEach(mesh -> mesh.collisionIntention |= CollisionIntention.EVENT.getId());
               processedCgfs.add(doorNameSecondaryState);
+            } else if (meshes2.isEmpty()) {
+              emptyCgfs.add(doorNameSecondaryState);
+              processedCgfs.add(doorNameSecondaryState);
+              totalMeshes.incrementAndGet();
               totalMeshes.incrementAndGet();
             }
           }
@@ -713,6 +717,8 @@ public class AionLevelsProcessor {
       default -> false;
     };
   }
+  private record TerrainKey<T>(int xSize, int ySize, T data) {}
+
 
   @FunctionalInterface
   interface ThrowingConsumer<T> {
