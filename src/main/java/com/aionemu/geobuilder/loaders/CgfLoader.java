@@ -491,7 +491,7 @@ public class CgfLoader {
         mat = mat.mult(Matrix4f.IDENTITY);
       }
 
-      if (node.mesh.indices.size() > 0 && (isCollideable(node) || getCollidableMaterialId(node) > 0)) {
+      if (hasCollidableFaces(node)) {
         List<Vector3> vertices = transform(node.mesh.vertices, mat);
         for (Map.Entry<Integer, ArrayList<MeshFace>> face : node.mesh.indices.entrySet()) {
           CgfMaterialData matData = getFaceMaterial(face.getKey());
@@ -537,7 +537,7 @@ public class CgfLoader {
           return true;
         continue;
       }
-      if (node.mesh == null || node.material == null)
+      if (!hasCollidableFaces(node))
         continue;
       for (Integer faceMaterialIndex : node.mesh.indices.keySet()) {
         CgfMaterialData matData = getFaceMaterial(faceMaterialIndex);
@@ -546,6 +546,10 @@ public class CgfLoader {
       }
     }
     return false;
+  }
+
+  private boolean hasCollidableFaces(CgfNodeData node) {
+    return node.mesh != null && !node.mesh.indices.isEmpty() && (isCollideable(node) || getCollidableMaterialId(node) > 0);
   }
 
   /**
