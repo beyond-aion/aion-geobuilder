@@ -493,6 +493,7 @@ public class CgfLoader {
 
       if (hasCollidableFaces(node)) {
         List<Vector3> vertices = transform(node.mesh.vertices, mat);
+        Map<Integer, MeshData> nodeMeshes = new TreeMap<>();
         for (Map.Entry<Integer, ArrayList<MeshFace>> face : node.mesh.indices.entrySet()) {
           CgfMaterialData matData = getFaceMaterial(face.getKey());
           int materialId = 0;
@@ -514,13 +515,20 @@ public class CgfLoader {
             }
           }
 
-          MeshData meshData = new MeshData();
-          meshData.vertices = vertices;
-          meshData.faces = face.getValue();
-          meshData.materialId = materialId;
-          meshData.collisionIntention = collisionIntention;
-          meshes.add(meshData);
+          int key = (materialId << 16) | collisionIntention;
+          MeshData meshData = nodeMeshes.get(key);
+          if (meshData == null) {
+            meshData = new MeshData();
+            meshData.vertices = vertices;
+            meshData.faces = new ArrayList<>(face.getValue());
+            meshData.materialId = materialId;
+            meshData.collisionIntention = collisionIntention;
+            nodeMeshes.put(key, meshData);
+          } else {
+            meshData.faces.addAll(face.getValue());
+          }
         }
+        meshes.addAll(nodeMeshes.values());
       }
     }
   }
