@@ -89,14 +89,26 @@ public class BrushLstLoader {
       if (eventType < 0 || eventType > 0xFF) {
         throw new IOException("Out of range event type " + eventType);
       }
-      if (eventType > 0) {
-        entry.eventType = (byte) eventType;
-        entry.type = EntryType.EVENT;
-        EVENT_MESHES.add(meshData.meshFileNames.get(entry.meshIndex));
+      if (!hasNonUniformScale(entry.matrix)) {
+        if (eventType > 0) {
+          entry.eventType = (byte) eventType;
+          entry.type = EntryType.EVENT;
+          EVENT_MESHES.add(meshData.meshFileNames.get(entry.meshIndex));
+        }
+        meshData.brushEntries.add(entry);
       }
-      meshData.brushEntries.add(entry);
       brushLst.position(brushLst.position() + 4 * (meshDataBlockSize - 15));
     }
     return meshData;
+  }
+
+  /**
+   * The client calls {@code Dephysicalize()} on brushes whose row scale lengths on their 3×3 matrix don't satisfy {@code |sx - sy| <= 0.01f && |sx - sz| <= 0.01f}.
+   */
+  private static boolean hasNonUniformScale(float[] m) {
+    float sx = (float) Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+    float sy = (float) Math.sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
+    float sz = (float) Math.sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
+    return Math.abs(sx - sy) > 0.01f || Math.abs(sx - sz) > 0.01f;
   }
 }

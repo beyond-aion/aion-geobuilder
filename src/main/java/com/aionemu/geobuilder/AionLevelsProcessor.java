@@ -712,8 +712,6 @@ public class AionLevelsProcessor {
     return switch (meshFileName) {
       // Door ID 145 is invisible and clickable but can be walked through (actual obstacle is elemental_alchemyroom_collisionwall.cgf)
       case "objects/npc/level_object/idyun_bridge/idyun_bridge_01a.cga" -> Set.of("300280000", "300620000").contains(level.levelId);
-      // mesh collides in 300040000 x:676.4767 y:1196.3914 z:143.58203 but doesn't in instances 300280000 or 300620000 (near Vasharti)
-      case "levels/common/light/structures/props/exterior/pr_l_caldron.cgf" -> Set.of("300280000", "300620000").contains(level.levelId);
       default -> false;
     };
   }
