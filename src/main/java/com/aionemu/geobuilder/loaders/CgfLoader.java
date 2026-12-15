@@ -223,8 +223,8 @@ public class CgfLoader {
       meshFace.v2 = bb.getInt();
 
       int matIdx = bb.getInt();
-      CgfMaterialData material = materialDataByChunkId.get(materialIdx.get(matIdx));
-      if (isMaterialCollideable(material) || isUseSkillMaterial(material.materialId)) {
+      CgfMaterialData material = getFaceMaterial(matIdx);
+      if (material.isCollision || isUseSkillMaterial(material.materialId)) {
         result.indices.add(meshFace);
       }
       bb.position(bb.position() + 4); //skip smoothing group
@@ -400,8 +400,8 @@ public class CgfLoader {
       meshFace.v2 = bb.getInt();
 
       int matIdx = bb.getInt();
-      CgfMaterialData material = materialDataByChunkId.get(materialIdx.get(matIdx));
-      if (isMaterialCollideable(material) || isUseSkillMaterial(material.materialId))
+      CgfMaterialData material = getFaceMaterial(matIdx);
+      if (material.isCollision || isUseSkillMaterial(material.materialId))
         result.indices.computeIfAbsent(matIdx, k -> new ArrayList<>()).add(meshFace);
       bb.position(bb.position() + 4); //skip smoothing group
     }
@@ -440,7 +440,7 @@ public class CgfLoader {
   }
 
   public void traverseNodes(List<MeshData> meshes) {
-    traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), new Vector3(1, 1, 1), null, hasCollidableSkillMaterialFaces(nodes));
+    traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), null, hasCollidableSkillMaterialFaces(nodes));
     for (CgfBoneAnimData bone : bones) {
       for (CgfBoneEntity entity : bone.bones) {
         Matrix4f matrix = new Matrix4f(entity.matrix[0], entity.matrix[1], entity.matrix[2], 0f,
@@ -458,8 +458,8 @@ public class CgfLoader {
     }
   }
 
-  private void traverseNodesInternal(int recursiveDepth, List<MeshData> meshes, List<CgfNodeData> nodes, Vector3 objOrigin, Vector3 parentScale,
-    Matrix4f parentMatrix, boolean hasCollidableSkillMaterialFaces) {
+  private void traverseNodesInternal(int recursiveDepth, List<MeshData> meshes, List<CgfNodeData> nodes, Vector3 objOrigin, Matrix4f parentMatrix,
+    boolean hasCollidableSkillMaterialFaces) {
     for (CgfNodeData node : nodes) {
 
       Vector3 locPos = new Vector3(node.position.x + objOrigin.x, node.position.y + objOrigin.y, node.position.z + objOrigin.z); //node.position;
@@ -476,7 +476,7 @@ public class CgfLoader {
           if (node.isGroupHead) {
             locPos = new Vector3(locPos.x / node.scale.x, locPos.y / node.scale.y, locPos.z / node.scale.z);
           }
-          traverseNodesInternal(recursiveDepth + 1, meshes, node.children, locPos, node.scale, tMatrix, hasCollidableSkillMaterialFaces);
+          traverseNodesInternal(recursiveDepth + 1, meshes, node.children, locPos, tMatrix, hasCollidableSkillMaterialFaces);
         }
         continue;
       }
@@ -494,28 +494,31 @@ public class CgfLoader {
       if (node.mesh.indices.size() > 0 && (isCollideable(node) || getCollidableMaterialId(node) > 0)) {
         List<Vector3> vertices = transform(node.mesh.vertices, mat);
         for (Map.Entry<Integer, ArrayList<MeshFace>> face : node.mesh.indices.entrySet()) {
+          CgfMaterialData matData = getFaceMaterial(face.getKey());
+          int materialId = 0;
+          int collisionIntention = CollisionIntention.PHYSICAL.getId();
+          if (isUseSkillMaterial(matData.materialId)) {
+            if (!matData.isCollision) {
+              if (hasCollidableSkillMaterialFaces || matData.name.contains("(NoDraw)"))
+                continue; // invisible ones can't be touched, visible ones are covered by the model's collidable skill material faces
+              collisionIntention = 0;
+            } else if (matData.materialId >= 14 && matData.materialId <= 16) { // exception for abyss core & abyss bases
+              collisionIntention = 0;
+            }
+            collisionIntention |= CollisionIntention.MATERIAL.getId();
+            materialId = matData.materialId;
+          } else if (matData.materialId >= 1 && matData.materialId <= 9) {
+            collisionIntention = CollisionIntention.WALK.getId(); // npcs cannot walk through
+            if (matData.materialId <= 5) {
+              collisionIntention |= CollisionIntention.PHYSICAL_SEE_THROUGH.getId(); // players and npcs cant move but see through
+            }
+          }
+
           MeshData meshData = new MeshData();
           meshData.vertices = vertices;
           meshData.faces = face.getValue();
-
-          CgfMaterialData matData = getFaceMaterial(face.getKey());
-          boolean isInvisible = matData.name.contains("(NoDraw)");
-          if (isUseSkillMaterial(matData.materialId) && !matData.isCollision && (isInvisible || hasCollidableSkillMaterialFaces))
-            continue; // invisible ones can't be touched, visible ones are covered by the model's collidable skill material faces
-          if (isUseSkillMaterial(matData.materialId)) {
-            if (!isMaterialCollideable(matData) || matData.materialId >= 14 && matData.materialId <= 16) { // exception for abyss core & abyss bases
-              meshData.collisionIntention = 0;
-            }
-            meshData.collisionIntention |= CollisionIntention.MATERIAL.getId();
-            meshData.materialId = matData.materialId;
-          }
-          if (matData.materialId >= 1 && matData.materialId <= 9) {
-            meshData.collisionIntention = 0;
-            if (matData.materialId <= 5) {
-              meshData.collisionIntention |= CollisionIntention.PHYSICAL_SEE_THROUGH.getId(); // players and npcs cant move but see through
-            }
-            meshData.collisionIntention |= CollisionIntention.WALK.getId(); // npcs cannot walk through
-          }
+          meshData.materialId = materialId;
+          meshData.collisionIntention = collisionIntention;
           meshes.add(meshData);
         }
       }
