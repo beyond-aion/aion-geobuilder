@@ -9,7 +9,6 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
-import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -66,9 +65,8 @@ public class PakFile implements AutoCloseable {
 
           if (pakBlocks.isEmpty() && signature2 != ZIP_SIGNATURE2_FILE) {
             setupDecryptTable(pakFileHeader);
-          } else {
-            buffer.position(buffer.position() + (int) pakFileHeader.getBodySize());
           }
+          buffer.position((int) pakFileHeader.bodyStartPosition + (int) pakFileHeader.getBodySize());
 
           String fileName = new String(pakFileHeader.fileNameBytes);
           fileHeaders.put(PathSanitizer.sanitize(pathPrefix + PathSanitizer.sanitize(fileName)), pakFileHeader);
@@ -119,8 +117,16 @@ public class PakFile implements AutoCloseable {
 
   private ByteBuffer unpak(PakFileHeader pakFileHeader) throws IOException {
     ByteBufferArrayOutputStream out = new ByteBufferArrayOutputStream(pakFileHeader.uncompressedSz);
-    DataOutputStream outputStream = new DataOutputStream(pakFileHeader.compMethod == 0 ? out : new InflaterOutputStream(out, new Inflater(true)));
-    writeBody(outputStream, pakFileHeader);
+    if (pakFileHeader.compMethod == 0) {
+      writeBody(new DataOutputStream(out), pakFileHeader);
+    } else {
+      Inflater inflater = new Inflater(true);
+      try (DataOutputStream outputStream = new DataOutputStream(new InflaterOutputStream(out, inflater))) {
+        writeBody(outputStream, pakFileHeader);
+      } finally {
+        inflater.end();
+      }
+    }
     return out.getByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
   }
 
@@ -147,19 +153,16 @@ public class PakFile implements AutoCloseable {
   }
 
   private void writeBody(DataOutputStream os, PakFileHeader pakFileHeader) throws IOException {
-    synchronized (buffer) {
-      buffer.position((int) pakFileHeader.bodyStartPosition);
+    int bodyOffset = (int) pakFileHeader.bodyStartPosition;
+    // write extra block if present
+    write(os, bodyOffset, pakFileHeader.extraFieldsSz);
 
-      // write extra block if present
-      write(os, (int) pakFileHeader.bodyStartPosition, pakFileHeader.extraFieldsSz);
-
-      byte[] data = new byte[pakFileHeader.compressedSz];
-      buffer.get(data);
-      if (decryptTable != null) {
-        decryptTable.decrypt(data);
-      }
-      os.write(data);
+    byte[] data = new byte[pakFileHeader.compressedSz];
+    buffer.get(bodyOffset + pakFileHeader.extraFieldsSz, data);
+    if (decryptTable != null) {
+      decryptTable.decrypt(data);
     }
+    os.write(data);
   }
 
   public Set<String> getFileNames() {
@@ -195,12 +198,9 @@ public class PakFile implements AutoCloseable {
   private void write(DataOutputStream outputStream, int offset, int length) throws IOException {
     if (length == 0)
       return;
-    synchronized (buffer) {
-      int oldLimit = buffer.position(offset).limit();
-      buffer.limit(buffer.position() + length);
-      Channels.newChannel(outputStream).write(buffer);
-      buffer.limit(oldLimit);
-    }
+    byte[] data = new byte[length];
+    buffer.get(offset, data);
+    outputStream.write(data);
   }
 
   private static class ByteBufferArrayOutputStream extends ByteArrayOutputStream {

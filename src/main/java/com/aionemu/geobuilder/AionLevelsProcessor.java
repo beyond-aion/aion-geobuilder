@@ -374,8 +374,12 @@ public class AionLevelsProcessor {
       compact(availableMeshes.values());
 
     log.info("Merging duplicate meshes\r");
-    if (!disableMeshSorting)
-      availableMeshes.values().parallelStream().forEach(m -> m.forEach(MeshData::sort)); // this helps find duplicates
+    if (!disableMeshSorting) {
+      availableMeshes.values().parallelStream().forEach(m -> {
+        m.forEach(MeshData::sort); // this helps find duplicates
+        m.sort(null);
+      });
+    }
     Map<List<MeshData>, String> uniqueMeshes = availableMeshes.entrySet().stream()
         .sorted(Map.Entry.comparingByKey()) // sort to generate .mesh files with deterministic, comparable hashes
         .collect(Collectors.groupingBy(Map.Entry::getValue, LinkedHashMap::new, Collectors.mapping(Map.Entry::getKey, Collectors.joining("|"))));
@@ -393,12 +397,51 @@ public class AionLevelsProcessor {
   private void compact(Collection<List<MeshData>> meshes) {
     log.info("Compacting meshes\r");
     AtomicInteger oldSize = new AtomicInteger(), newSize = new AtomicInteger();
-    meshes.parallelStream().forEach(m -> m.parallelStream().forEach(meshData -> {
-      oldSize.addAndGet(meshData.getSize());
-      meshData.compact();
-      newSize.addAndGet(meshData.getSize());
-    }));
+    meshes.parallelStream().forEach(modelMeshes -> {
+      modelMeshes.forEach(meshData -> {
+        oldSize.addAndGet(meshData.getSize());
+        meshData.compact();
+      });
+      mergeCompatibleMeshes(modelMeshes);
+      modelMeshes.forEach(meshData -> newSize.addAndGet(meshData.getSize()));
+    });
     log.info("Compacted meshes to " + Math.round(10000f * newSize.get() / oldSize.get()) / 100f + " % of their original size (before: " + (oldSize.get() / 1024 / 1024) + " MiB, after: " + (newSize.get() / 1024 / 1024) + " MiB)");
+  }
+
+  private void mergeCompatibleMeshes(List<MeshData> modelMeshes) {
+    if (modelMeshes.size() < 2)
+      return;
+    Map<Integer, List<MeshData>> byKey = new LinkedHashMap<>();
+    for (MeshData meshData : modelMeshes) {
+      int key = (meshData.materialId << 16) | meshData.collisionIntention;
+      byKey.computeIfAbsent(key, k -> new ArrayList<>()).add(meshData);
+    }
+    if (byKey.size() == modelMeshes.size())
+      return;
+    modelMeshes.clear();
+    for (List<MeshData> group : byKey.values()) {
+      if (group.size() == 1) {
+        modelMeshes.add(group.getFirst());
+        continue;
+      }
+      group.sort(Comparator.comparingInt((MeshData m) -> m.vertices.size()).reversed());
+      List<MeshData> mergedGroup = new ArrayList<>();
+      for (MeshData candidate : group) {
+        boolean merged = false;
+        for (int i = 0; i < mergedGroup.size(); i++) {
+          MeshData target = mergedGroup.get(i);
+          MeshData combined = MeshData.merge(target, candidate);
+          if (combined.vertices.size() <= 0xFFFF && combined.faces.size() <= 0xFFFF && combined.getSize() <= target.getSize() + candidate.getSize()) {
+            mergedGroup.set(i, combined);
+            merged = true;
+            break;
+          }
+        }
+        if (!merged)
+          mergedGroup.add(candidate);
+      }
+      modelMeshes.addAll(mergedGroup);
+    }
   }
 
   private void createTerrains(Path outputFolder, List<LevelData> levels) {
@@ -454,86 +497,85 @@ public class AionLevelsProcessor {
   }
 
   private boolean createGeoFile(Path outputFolder, LevelData level) throws IOException {
-    if (level.streamAllMeshFileNames().findAny().isEmpty()) {
+    Map<String, List<GeoEntry>> entriesByMesh = collectGeoEntries(level);
+    if (entriesByMesh.isEmpty()) {
       return false;
     }
     Path geoFile = outputFolder.resolve(level.levelId + ".geo");
-    try (DataOutputStream stream = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(geoFile)))) {
-      // brushes
-      if (level.brushMeshData != null) {
-        for (BrushEntry entry : level.brushMeshData.brushEntries) {
-          String meshFileName = level.brushMeshData.meshFileNames.get(entry.meshIndex);
-          if (shouldSkip(meshFileName, level))
-            continue;
-          byte[] meshFileNameBytes = meshFileName.getBytes(StandardCharsets.US_ASCII);
-          stream.writeShort(meshFileNameBytes.length);
-          stream.write(meshFileNameBytes);
-          float[] matrix = entry.matrix;
-          // pos vector
-          for (int i = 0; i < 3; i++) { // 3, 7, 11
-            stream.writeFloat(matrix[i * 4 + 3]);
-          }
-          // orientation matrix
-          for (int i = 0; i < 3; i++) { // 0, 1, 2; 4, 5, 6; 8, 9, 10
-            stream.writeFloat(matrix[i * 4]);
-            stream.writeFloat(matrix[i * 4 + 1]);
-            stream.writeFloat(matrix[i * 4 + 2]);
-          }
-          // scale, always 1 in brushList
-          stream.writeFloat(1); // x
-          stream.writeFloat(1); // y
-          stream.writeFloat(1); // z
-          stream.writeByte(entry.type.getId());
-          stream.writeShort(entry.eventType);
-          stream.writeByte(0);
-        }
-      }
+    try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(geoFile)))) {
+      for (Map.Entry<String, List<GeoEntry>> group : entriesByMesh.entrySet()) {
+        byte[] nameBytes = group.getKey().getBytes(StandardCharsets.US_ASCII);
+        if (nameBytes.length > 0xFFFF)
+          throw new IOException("Mesh name too long (" + nameBytes.length + "): " + group.getKey());
+        List<GeoEntry> entries = group.getValue();
+        if (entries.size() > 0xFFFF)
+          throw new IOException("Too many .geo entries (" + entries.size() + ") for " + group.getKey());
 
-      // vegetation
-      if (level.objectMeshData != null) {
-        for (ObjectEntry entry : level.objectMeshData.objectEntries) {
-          String meshFileName = level.objectMeshData.meshFiles.get(entry.meshIndex);
-          if (shouldSkip(meshFileName, level))
-            continue;
-          byte[] meshFileNameBytes = meshFileName.getBytes(StandardCharsets.US_ASCII);
-          stream.writeShort(meshFileNameBytes.length);
-          stream.write(meshFileNameBytes);
-          // pos
-          stream.writeFloat(entry.x);
-          stream.writeFloat(entry.y);
-          stream.writeFloat(entry.z);
-          // transform
-          Matrix4f matrix = Matrix4f.createRotationMatrix(entry.rotX, entry.rotY, entry.rotZ);
-          stream.writeFloat(matrix.m11);
-          stream.writeFloat(matrix.m21);
-          stream.writeFloat(matrix.m31);
-          stream.writeFloat(matrix.m12);
-          stream.writeFloat(matrix.m22);
-          stream.writeFloat(matrix.m32);
-          stream.writeFloat(matrix.m13);
-          stream.writeFloat(matrix.m23);
-          stream.writeFloat(matrix.m33);
-
-
-          stream.writeFloat(entry.scale); // x
-          stream.writeFloat(entry.scale); // y
-          stream.writeFloat(entry.scale); // z
-
-          stream.writeByte(entry.type.getId());
-          stream.writeShort(0); // event id
-          stream.writeByte(0);
-        }
-      }
-
-      for (EntityEntry entry : level.entityEntries) {
-        if (entry instanceof HouseEntry houseEntry) {
-          writeHouseEntry(houseEntry, stream, level);
-        } else {
-          writeEntityEntry(entry, stream, level);
+        out.writeShort(nameBytes.length);
+        out.write(nameBytes);
+        out.writeShort(entries.size());
+        for (GeoEntry entry : entries) {
+          writeGeoEntry(out, entry);
         }
       }
     }
     return true;
+  }
+
+  private Map<String, List<GeoEntry>> collectGeoEntries(LevelData level) {
+    Map<String, List<GeoEntry>> entriesByMesh = new LinkedHashMap<>();
+
+    // brushes
+    if (level.brushMeshData != null) {
+      for (BrushEntry entry : level.brushMeshData.brushEntries) {
+        String mesh = level.brushMeshData.meshFileNames.get(entry.meshIndex);
+        if (shouldSkip(mesh, level))
+          continue;
+        float[] m = entry.matrix;
+        entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+          new GeoEntry(m[3], m[7], m[11], m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], 1, 1, 1, // scale, always 1 in brushList
+            entry.type.getId(), entry.eventType, (byte) 0));
+      }
+    }
+
+    // vegetation
+    if (level.objectMeshData != null) {
+      for (ObjectEntry entry : level.objectMeshData.objectEntries) {
+        String mesh = level.objectMeshData.meshFiles.get(entry.meshIndex);
+        if (shouldSkip(mesh, level))
+          continue;
+        Matrix4f m = Matrix4f.createRotationMatrix(entry.rotX, entry.rotY, entry.rotZ);
+        entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+          new GeoEntry(entry.x, entry.y, entry.z, m, entry.scale, entry.scale, entry.scale, entry.type.getId(), (short) 0, (byte) 0));
+      }
+    }
+
+    for (EntityEntry entry : level.entityEntries) {
+      if (entry instanceof HouseEntry houseEntry) {
+        Matrix4f m = null;
+        for (String mesh : houseEntry.meshes) {
+          if (shouldSkip(mesh, level))
+            continue;
+          if (m == null)
+            m = houseEntry.getMatrix();
+          byte typeId = mesh.equalsIgnoreCase(houseEntry.mesh) ? EntryType.HOUSE_DOOR.getId() : houseEntry.type.getId();
+          entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+            new GeoEntry(houseEntry.pos.x, houseEntry.pos.y, houseEntry.pos.z, m, houseEntry.scale.x, houseEntry.scale.y, houseEntry.scale.z, typeId,
+              houseEntry.address, (byte) 0));
+        }
+      } else {
+        String mesh = entry instanceof DoorEntry doorEntry ? entry.mesh + doorEntry.suffix : entry.mesh;
+        if (shouldSkip(entry.mesh, level) || (!mesh.equals(entry.mesh) && shouldSkip(mesh, level)))
+          continue;
+        short id = entry instanceof TownEntry townEntry ? (short) townEntry.townId : (short) entry.entityId;
+        byte extra = entry instanceof TownEntry townEntry ? (byte) townEntry.level : (byte) 0;
+        entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+          new GeoEntry(entry.pos.x, entry.pos.y, entry.pos.z, entry.getMatrix(), entry.scale.x, entry.scale.y, entry.scale.z, entry.type.getId(), id,
+            extra));
+      }
+    }
+
+    return entriesByMesh;
   }
 
   private boolean shouldSkip(String meshFileName, LevelData level) {
@@ -545,79 +587,30 @@ public class AionLevelsProcessor {
     return emptyCgfs.contains(meshFileName);
   }
 
-  private void writeHouseEntry(HouseEntry entry, DataOutputStream stream, LevelData level) throws IOException {
-    for (String mesh : entry.meshes) {
-      if (shouldSkip(mesh, level))
-        continue;
-      byte[] nameBytes = mesh.getBytes(StandardCharsets.US_ASCII);
-      stream.writeShort(nameBytes.length);
-      stream.write(nameBytes);
-
-      stream.writeFloat(entry.pos.x);
-      stream.writeFloat(entry.pos.y);
-      stream.writeFloat(entry.pos.z);
-
-      Matrix4f matrix = entry.getMatrix();
-      stream.writeFloat(matrix.m11);
-      stream.writeFloat(matrix.m21);
-      stream.writeFloat(matrix.m31);
-      stream.writeFloat(matrix.m12);
-      stream.writeFloat(matrix.m22);
-      stream.writeFloat(matrix.m32);
-      stream.writeFloat(matrix.m13);
-      stream.writeFloat(matrix.m23);
-      stream.writeFloat(matrix.m33);
-
-      stream.writeFloat(entry.scale.x);
-      stream.writeFloat(entry.scale.y);
-      stream.writeFloat(entry.scale.z);
-
-
-      if (mesh.equalsIgnoreCase(entry.mesh)) {
-        stream.writeByte(EntryType.HOUSE_DOOR.getId()); // node type 0 = none
-      } else {
-        stream.writeByte(entry.type.getId());
-      }
-      stream.writeShort(entry.address); // no static id
-      stream.writeByte(0);
+  private void writeGeoEntry(DataOutputStream out, GeoEntry e) throws IOException {
+    if ((e.typeId() & 0x80) != 0)
+      throw new IOException("typeId uses reserved bit 7: " + e.typeId());
+    boolean unitScale = e.scaleX() == 1f && e.scaleY() == 1f && e.scaleZ() == 1f;
+    out.writeFloat(e.posX());
+    out.writeFloat(e.posY());
+    out.writeFloat(e.posZ());
+    out.writeFloat(e.m00());
+    out.writeFloat(e.m01());
+    out.writeFloat(e.m02());
+    out.writeFloat(e.m10());
+    out.writeFloat(e.m11());
+    out.writeFloat(e.m12());
+    out.writeFloat(e.m20());
+    out.writeFloat(e.m21());
+    out.writeFloat(e.m22());
+    out.writeByte(unitScale ? e.typeId() | 0x80 : e.typeId()); // bit 7: scale (1,1,1) omitted (>90% of entries)
+    if (!unitScale) {
+      out.writeFloat(e.scaleX());
+      out.writeFloat(e.scaleY());
+      out.writeFloat(e.scaleZ());
     }
-  }
-
-  private void writeEntityEntry(EntityEntry entry, DataOutputStream stream, LevelData level) throws IOException {
-    if (shouldSkip(entry.mesh, level)) {
-      return;
-    }
-    String name = entry instanceof DoorEntry doorEntry ? entry.mesh + doorEntry.suffix : entry.mesh;
-    byte[] nameBytes = name.getBytes(StandardCharsets.US_ASCII);
-    stream.writeShort(nameBytes.length);
-    stream.write(nameBytes);
-
-    stream.writeFloat(entry.pos.x);
-    stream.writeFloat(entry.pos.y);
-    stream.writeFloat(entry.pos.z);
-
-    Matrix4f matrix = entry.getMatrix();
-    stream.writeFloat(matrix.m11);
-    stream.writeFloat(matrix.m21);
-    stream.writeFloat(matrix.m31);
-    stream.writeFloat(matrix.m12);
-    stream.writeFloat(matrix.m22);
-    stream.writeFloat(matrix.m32);
-    stream.writeFloat(matrix.m13);
-    stream.writeFloat(matrix.m23);
-    stream.writeFloat(matrix.m33);
-
-    stream.writeFloat(entry.scale.x);
-    stream.writeFloat(entry.scale.y);
-    stream.writeFloat(entry.scale.z);
-    stream.writeByte(entry.type.getId());
-    if (entry instanceof TownEntry townEntry) {
-      stream.writeShort(townEntry.townId);
-      stream.writeByte(townEntry.level);
-    } else {
-      stream.writeShort(entry.entityId);
-      stream.writeByte(0);
-    }
+    out.writeShort(e.id());
+    out.writeByte(e.extra());
   }
 
   private void processCgfFiles(PakFile pakFile, Map<String, List<MeshData>> availableMeshes, AtomicInteger totalMeshes,
@@ -648,10 +641,10 @@ public class AionLevelsProcessor {
               if (BrushLstLoader.EVENT_MESHES.contains(name))
                 meshes2.forEach(mesh -> mesh.collisionIntention |= CollisionIntention.EVENT.getId());
               processedCgfs.add(doorNameSecondaryState);
+              totalMeshes.incrementAndGet();
             } else if (meshes2.isEmpty()) {
               emptyCgfs.add(doorNameSecondaryState);
               processedCgfs.add(doorNameSecondaryState);
-              totalMeshes.incrementAndGet();
               totalMeshes.incrementAndGet();
             }
           }
@@ -728,8 +721,8 @@ public class AionLevelsProcessor {
    * {@code 300620000}, placed at {@code (219.37, 530.61, 192.31)}) stays in grid cells {@code X=[192..248], Y=[520..544]},
    * while its transformed {@code Box01} geometry sits at {@code X=[204.8..256.5], Y=[556.3..575.4]}.
    */
-  private void removeUnreachableDoors(List<LevelData> levels, Map<String, List<MeshData>> availableMeshes,
-      Map<String, Vector3[]> doorInitialBounds, Map<String, Vector3[]> doorMeshBounds) {
+  private void removeUnreachableDoors(List<LevelData> levels, Map<String, List<MeshData>> availableMeshes, Map<String, Vector3[]> doorInitialBounds,
+    Map<String, Vector3[]> doorMeshBounds) {
     Set<String> removedMeshes = new HashSet<>();
     for (LevelData level : levels) {
       level.entityEntries.removeIf(entry -> {
@@ -801,8 +794,16 @@ public class AionLevelsProcessor {
     }
     return new Vector3[] { new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ) };
   }
-  private record TerrainKey<T>(int xSize, int ySize, T data) {}
 
+  private record GeoEntry(float posX, float posY, float posZ, float m00, float m01, float m02, float m10, float m11, float m12, float m20, float m21,
+                          float m22, float scaleX, float scaleY, float scaleZ, byte typeId, short id, byte extra) {
+
+    GeoEntry(float posX, float posY, float posZ, Matrix4f m, float scaleX, float scaleY, float scaleZ, byte typeId, short id, byte extra) {
+      this(posX, posY, posZ, m.m11, m.m21, m.m31, m.m12, m.m22, m.m32, m.m13, m.m23, m.m33, scaleX, scaleY, scaleZ, typeId, id, extra);
+    }
+  }
+
+  private record TerrainKey<T>(int xSize, int ySize, T data) {}
 
   @FunctionalInterface
   interface ThrowingConsumer<T> {

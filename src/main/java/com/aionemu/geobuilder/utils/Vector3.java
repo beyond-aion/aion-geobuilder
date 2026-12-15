@@ -7,9 +7,9 @@ public class Vector3 implements Comparable<Vector3> {
   public float x, y, z;
 
   public Vector3(float x, float y, float z) {
-    this.x = x;
-    this.y = y;
-    this.z = z;
+    this.x = x == 0f ? 0f : x;
+    this.y = y == 0f ? 0f : y;
+    this.z = z == 0f ? 0f : z;
   }
 
   public Vector3() {}
@@ -33,14 +33,10 @@ public class Vector3 implements Comparable<Vector3> {
   }
 
   public static Vector3 transform(Vector3 position, Matrix4f matrix) {
-    Vector3 result = new Vector3();
     float num = (((position.x * matrix.m11) + (position.y * matrix.m21)) + (position.z * matrix.m31)) + matrix.m41;
     float num2 = (((position.x * matrix.m12) + (position.y * matrix.m22)) + (position.z * matrix.m32)) + matrix.m42;
     float num3 = (((position.x * matrix.m13) + (position.y * matrix.m23)) + (position.z * matrix.m33)) + matrix.m43;
-    result.x = num;
-    result.y = num2;
-    result.z = num3;
-    return result;
+    return new Vector3(num, num2, num3);
   }
 
   @Override

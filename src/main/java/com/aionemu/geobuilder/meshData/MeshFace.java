@@ -4,6 +4,15 @@ public class MeshFace implements Comparable<MeshFace> {
 
   public int v0, v1, v2;
 
+  public MeshFace() {
+  }
+
+  public MeshFace(int v0, int v1, int v2) {
+    this.v0 = v0;
+    this.v1 = v1;
+    this.v2 = v2;
+  }
+
   public boolean isDegenerate() {
     return v0 == v1 || v0 == v2 || v1 == v2;
   }
