@@ -221,7 +221,7 @@ public class AionLevelsProcessor {
   private void processLevels(List<LevelData> levels, Map<String, Short> houseAddresses) {
     levels.parallelStream().forEach(level -> {
       parseLevelPak(level, houseAddresses);
-      level.streamAllMeshFileNames().filter(m -> !isIgnored(m, level)).forEach(requiredCgfs::add);
+      level.streamAllMeshFileNames().forEach(requiredCgfs::add);
     });
     log.info("Found " + requiredCgfs.size() + " mesh references in " + levels.size() + " level" + (levels.size() == 1 ? "" : "s"));
   }
@@ -338,15 +338,18 @@ public class AionLevelsProcessor {
     log.info("Generating mesh file\r");
     AtomicInteger totalMeshes = new AtomicInteger(requiredCgfs.size());
     Map<String, List<MeshData>> availableMeshes = new ConcurrentHashMap<>();
+    Map<String, Vector3[]> doorInitialBounds = new ConcurrentHashMap<>();
+    Map<String, Vector3[]> doorMeshBounds = new ConcurrentHashMap<>();
     meshPaks.parallelStream().forEach(meshPakFile -> {
       if (requiredCgfs.isEmpty())
         return;
       try (PakFile pakFile = PakFile.open(meshPakFile, clientPath)) {
-        processCgfFiles(pakFile, availableMeshes, totalMeshes);
+        processCgfFiles(pakFile, availableMeshes, totalMeshes, doorInitialBounds, doorMeshBounds);
       } catch (Exception e) {
         log.log(Level.SEVERE, "", e);
       }
     });
+    removeUnreachableDoors(levels, availableMeshes, doorInitialBounds, doorMeshBounds);
     List<String> missingMeshes = new ArrayList<>(requiredCgfs);
     int processedCount = processedCgfs.size() + missingMeshes.size();
     if (processedCount != totalMeshes.get()) // should only happen on parsing/processing error
@@ -534,8 +537,8 @@ public class AionLevelsProcessor {
   }
 
   private boolean shouldSkip(String meshFileName, LevelData level) {
-    if (!processedCgfs.contains(meshFileName)) { // skip ignored or missing cgf
-      if (!isIgnored(meshFileName, level) && !requiredCgfs.contains(meshFileName))
+    if (!processedCgfs.contains(meshFileName)) { // skip missing cgf
+      if (!requiredCgfs.contains(meshFileName))
         log.warning(level + ": " + meshFileName + " was not processed");
       return true;
     }
@@ -617,7 +620,8 @@ public class AionLevelsProcessor {
     }
   }
 
-  private void processCgfFiles(PakFile pakFile, Map<String, List<MeshData>> availableMeshes, AtomicInteger totalMeshes) {
+  private void processCgfFiles(PakFile pakFile, Map<String, List<MeshData>> availableMeshes, AtomicInteger totalMeshes,
+      Map<String, Vector3[]> doorInitialBounds, Map<String, Vector3[]> doorMeshBounds) {
     pakFile.getFileNames().parallelStream().forEach(name -> {
       if (!requiredCgfs.remove(name)) // not a required cgf or might also be a duplicate which has already been processed
         return;
@@ -631,11 +635,16 @@ public class AionLevelsProcessor {
           if (availableMeshes.putIfAbsent(name, meshes) != null) // should never happen
             throw new IOException("Duplicate mesh name: " + name);
           if (requiredDoorCgas.contains(name)) {
+            Vector3[] initialBounds = loader.getInitialPhysicsBounds();
+            if (initialBounds != null)
+              doorInitialBounds.put(name, initialBounds);
+            doorMeshBounds.put(name, computeBounds(meshes));
             CgfLoader loaderState2 = loader.cloneAtTime(999999, file);
             List<MeshData> meshes2 = new ArrayList<>();
             loaderState2.traverseNodes(meshes2);
             String doorNameSecondaryState = name + "_state2";
             if (!meshes2.isEmpty() && availableMeshes.putIfAbsent(doorNameSecondaryState, meshes2) == null) {
+              doorMeshBounds.put(doorNameSecondaryState, computeBounds(meshes2));
               if (BrushLstLoader.EVENT_MESHES.contains(name))
                 meshes2.forEach(mesh -> mesh.collisionIntention |= CollisionIntention.EVENT.getId());
               processedCgfs.add(doorNameSecondaryState);
@@ -707,13 +716,90 @@ public class AionLevelsProcessor {
     }
   }
 
-  private boolean isIgnored(String meshFileName, LevelData level) {
-    // TODO remove this method after figuring out the correct collision logic
-    return switch (meshFileName) {
-      // Door ID 145 is invisible and clickable but can be walked through (actual obstacle is elemental_alchemyroom_collisionwall.cgf)
-      case "objects/npc/level_object/idyun_bridge/idyun_bridge_01a.cga" -> Set.of("300280000", "300620000").contains(level.levelId);
-      default -> false;
-    };
+  /**
+   * The client's {@code DoorObject} never sets {@code CAnimObject} flag {@code 0x8}, so {@code CAnimObject::UpdatePhysics}
+   * updates each part's transform and bounding box via {@code pe_params_part} without calling {@code RepositionEntity}.
+   * The door therefore stays registered only in the 4 m × 4 m {@code CPhysicalWorld} entity grid cells of its initial
+   * {@code AddGeometry} placement (untransformed node geometry at the entity origin). If the actual transformed geometry
+   * does not overlap those grid cells in XY, {@code CLivingEntity::Step}'s {@code GetEntitiesAround} never returns the door
+   * and players walk straight through it.
+   * <p>
+   * Example: {@code objects/npc/level_object/idyun_bridge/idyun_bridge_01a.cga} (Door {@code 145} in maps {@code 300280000} and
+   * {@code 300620000}, placed at {@code (219.37, 530.61, 192.31)}) stays in grid cells {@code X=[192..248], Y=[520..544]},
+   * while its transformed {@code Box01} geometry sits at {@code X=[204.8..256.5], Y=[556.3..575.4]}.
+   */
+  private void removeUnreachableDoors(List<LevelData> levels, Map<String, List<MeshData>> availableMeshes,
+      Map<String, Vector3[]> doorInitialBounds, Map<String, Vector3[]> doorMeshBounds) {
+    Set<String> removedMeshes = new HashSet<>();
+    for (LevelData level : levels) {
+      level.entityEntries.removeIf(entry -> {
+        if (!(entry instanceof DoorEntry door))
+          return false;
+        String meshName = door.mesh + door.suffix;
+        Vector3[] initialBounds = doorInitialBounds.get(door.mesh);
+        Vector3[] physBounds = doorMeshBounds.get(meshName);
+        if (initialBounds != null && physBounds != null && isDisjointFromEntityGrid(door, initialBounds, physBounds)) {
+          log.fine(level + ": skipping unreachable door " + door.name + " (id=" + door.entityId + ", mesh=" + meshName + ")");
+          removedMeshes.add(meshName);
+          return true;
+        }
+        return false;
+      });
+    }
+    if (removedMeshes.isEmpty())
+      return;
+    Set<String> stillReferenced = new HashSet<>();
+    for (LevelData level : levels) {
+      level.streamAllMeshFileNames().forEach(stillReferenced::add);
+      for (EntityEntry entry : level.entityEntries)
+        if (entry instanceof DoorEntry door)
+          stillReferenced.add(door.mesh + door.suffix);
+    }
+    for (String meshName : removedMeshes)
+      if (!stillReferenced.contains(meshName))
+        availableMeshes.remove(meshName);
+  }
+
+  private static boolean isDisjointFromEntityGrid(DoorEntry door, Vector3[] initialBounds, Vector3[] physBounds) {
+    Matrix4f m = door.getMatrix();
+    float[] initXY = transformBoundsXY(initialBounds, m, door.pos, door.scale);
+    float gridMinX = (float) Math.floor(initXY[0] / 4f) * 4f;
+    float gridMinY = (float) Math.floor(initXY[1] / 4f) * 4f;
+    float gridMaxX = ((float) Math.floor(initXY[2] / 4f) + 1f) * 4f;
+    float gridMaxY = ((float) Math.floor(initXY[3] / 4f) + 1f) * 4f;
+    float[] physXY = transformBoundsXY(physBounds, m, door.pos, door.scale);
+    return physXY[2] < gridMinX || physXY[0] > gridMaxX || physXY[3] < gridMinY || physXY[1] > gridMaxY;
+  }
+
+  private static float[] transformBoundsXY(Vector3[] bounds, Matrix4f m, Vector3 pos, Vector3 scale) {
+    float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
+    float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+    for (int i = 0; i < 8; i++) {
+      Vector3 c = new Vector3(bounds[i & 1].x * scale.x, bounds[(i >> 1) & 1].y * scale.y, bounds[(i >> 2) & 1].z * scale.z);
+      Vector3 w = Vector3.transform(c, m);
+      float x = w.x + pos.x, y = w.y + pos.y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    return new float[] { minX, minY, maxX, maxY };
+  }
+
+  private static Vector3[] computeBounds(List<MeshData> meshes) {
+    float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+    float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+    for (MeshData mesh : meshes) {
+      for (Vector3 v : mesh.vertices) {
+        if (v.x < minX) minX = v.x;
+        if (v.y < minY) minY = v.y;
+        if (v.z < minZ) minZ = v.z;
+        if (v.x > maxX) maxX = v.x;
+        if (v.y > maxY) maxY = v.y;
+        if (v.z > maxZ) maxZ = v.z;
+      }
+    }
+    return new Vector3[] { new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ) };
   }
   private record TerrainKey<T>(int xSize, int ySize, T data) {}
 

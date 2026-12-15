@@ -439,6 +439,40 @@ public class CgfLoader {
     boneMeshes.clear();
   }
 
+  /**
+   * Returns the axis-aligned bounds of all collidable node meshes before node transforms are applied.
+   * Matches the initial {@code CPhysicalEntity::AddGeometry} bounds registered in the client's entity grid before
+   * {@code CAnimObject::UpdatePhysics} applies node transforms.
+   */
+  public Vector3[] getInitialPhysicsBounds() {
+    float[] min = { Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY };
+    float[] max = { Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY };
+    collectInitialPhysicsBounds(nodes, min, max);
+    if (min[0] == Float.POSITIVE_INFINITY)
+      return null;
+    return new Vector3[] { new Vector3(min[0], min[1], min[2]), new Vector3(max[0], max[1], max[2]) };
+  }
+
+  private void collectInitialPhysicsBounds(List<CgfNodeData> nodes, float[] min, float[] max) {
+    for (CgfNodeData node : nodes) {
+      if (node.helper != null) {
+        if (node.helper.helperType == 1 && node.children != null)
+          collectInitialPhysicsBounds(node.children, min, max);
+        continue;
+      }
+      if (!hasCollidableFaces(node))
+        continue;
+      for (Vector3 v : node.mesh.vertices) {
+        if (v.x < min[0]) min[0] = v.x;
+        if (v.y < min[1]) min[1] = v.y;
+        if (v.z < min[2]) min[2] = v.z;
+        if (v.x > max[0]) max[0] = v.x;
+        if (v.y > max[1]) max[1] = v.y;
+        if (v.z > max[2]) max[2] = v.z;
+      }
+    }
+  }
+
   public void traverseNodes(List<MeshData> meshes) {
     boolean hasCollidableSkillMaterialFaces = hasCollidableSkillMaterialFaces(nodes);
     traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), null, hasCollidableSkillMaterialFaces);
