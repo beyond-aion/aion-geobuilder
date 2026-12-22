@@ -20,7 +20,7 @@ import java.util.stream.Collectors;
 
 public class Terrain {
 
-  private static final int TERRAIN_CUTOUT_MARKER = -1;
+  private static final int TERRAIN_CUTOUT_BIT = 1;
 
   public final int heightmapXSize, heightmapYSize, heightmapUnitSize;
   public ShortBuffer heightmap;
@@ -39,10 +39,10 @@ public class Terrain {
     materials = ByteBuffer.allocate(heightmap.capacity());
     for (int i = 0; i < heightmap.capacity(); i++) {
       short z = landMapH32.getShort();
-      if (z == TERRAIN_CUTOUT_MARKER) {
+      if ((z & TERRAIN_CUTOUT_BIT) != 0) {
         int x = i / heightmapYSize * heightmapUnitSize;
         int y = i % heightmapYSize * heightmapUnitSize;
-        throw new IOException("Encountered reserved value " + z + " at x: " + x + " y: " + y);
+        throw new IOException("Encountered reserved cutout bit in height " + Short.toUnsignedInt(z) + " at x: " + x + " y: " + y);
       }
       int materialIndex = landMapH32.get() & 0x3F;
       boolean isTerrainCutout = materialIndex == 0x3F;
@@ -51,7 +51,7 @@ public class Terrain {
         materialId = 0;
       if (materialId != 0 && !hasMaterials)
         hasMaterials = true;
-      heightmap.put(isTerrainCutout ? TERRAIN_CUTOUT_MARKER : z);
+      heightmap.put(isTerrainCutout ? (short) (z | TERRAIN_CUTOUT_BIT) : z);
       materials.put(materialId);
     }
     if (landMapH32.remaining() > 0) {
