@@ -35,6 +35,7 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.logging.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -65,7 +66,10 @@ public class AionLevelsProcessor {
   @Parameter(names = "-ds", description = "Disable mesh sorting to keep original order of vertices, faces and the face winding order", order = 7)
   protected boolean disableMeshSorting;
 
-  @Parameter(names = "-v", description = "Activate verbose logging", order = 8)
+  @Parameter(names = "-db", description = "Disable out-of-bounds filtering (removal of entities whose world XY bounds do not overlap [0, mapSize])", order = 8)
+  protected boolean disableOutOfBoundsFiltering;
+
+  @Parameter(names = "-v", description = "Activate verbose logging", order = 9)
   protected boolean verbose;
 
   private static final Logger log = Logger.getLogger("GeoBuilder");
@@ -127,8 +131,8 @@ public class AionLevelsProcessor {
         processLevels(levels, houseAddresses);
         Thread terrainTask = Thread.startVirtualThread(() -> createTerrains(outPath, levels));
         List<Path> meshPaks = collectMeshFilePaths();
-        createMeshes(outPath, meshPaks, levels);
-        createGeoFiles(outPath, levels);
+        Map<LevelData, Map<String, List<GeoEntry>>> geoEntriesByLevel = createMeshes(outPath, meshPaks, levels);
+        createGeoFiles(outPath, levels, geoEntriesByLevel);
         if (terrainTask.isAlive()) {
           log.info("Waiting for terrain generation to finish\r");
           oxipngLogger.setLevel(verbose ? Level.ALL : Level.INFO);
@@ -330,10 +334,10 @@ public class AionLevelsProcessor {
     return meshPaks;
   }
 
-  private void createMeshes(Path outputFolder, List<Path> meshPaks, List<LevelData> levels) throws IOException {
+  private Map<LevelData, Map<String, List<GeoEntry>>> createMeshes(Path outputFolder, List<Path> meshPaks, List<LevelData> levels) throws IOException {
     if (requiredCgfs.isEmpty()) {
       log.info("No referenced meshes, skipping generating mesh file");
-      return;
+      return Collections.emptyMap();
     }
     log.info("Generating mesh file\r");
     AtomicInteger totalMeshes = new AtomicInteger(requiredCgfs.size());
@@ -350,11 +354,14 @@ public class AionLevelsProcessor {
       }
     });
     removeUnreachableDoors(levels, availableMeshes, doorInitialBounds, doorMeshBounds);
+    AtomicInteger removedOrphans = new AtomicInteger();
+    Map<LevelData, Map<String, List<GeoEntry>>> geoEntriesByLevel = collectGeoEntries(levels, availableMeshes, removedOrphans);
     List<String> missingMeshes = new ArrayList<>(requiredCgfs);
     int processedCount = processedCgfs.size() + missingMeshes.size();
     if (processedCount != totalMeshes.get()) // should only happen on parsing/processing error
       log.warning("Only " + processedCount + " of " + totalMeshes + " meshes have been successfully processed!");
-    log.info("Found " + availableMeshes.size() + " valid meshes of " + totalMeshes + " total (skipped " + emptyCgfs.size() + " empty and " + missingMeshes.size() + " missing ones)");
+    log.info("Found " + availableMeshes.size() + " valid meshes of " + totalMeshes + " total (skipped " + emptyCgfs.size() + " empty, "
+      + removedOrphans.get() + " out-of-bounds, and " + missingMeshes.size() + " missing ones)");
     if (!missingMeshes.isEmpty()) {
       Set<String> missingTownGrowthMeshes = levels.stream().flatMap(l -> l.entityEntries.stream().flatMap(e -> e instanceof TownEntry townEntry ? townEntry.getHigherLevelMeshNames() : Stream.empty())).filter(missingMeshes::contains).collect(Collectors.toSet());
       Set<String> missingTestLevelMeshes = levels.stream().filter(LevelData::isTestLevel).flatMap(LevelData::streamAllMeshFileNames).filter(missingMeshes::contains).collect(Collectors.toSet());
@@ -392,6 +399,7 @@ public class AionLevelsProcessor {
       uniqueMeshes.forEach((data, paths) -> writeMeshes(paths, data, stream));
     }
     log.info("Created " + meshFile.getFileName() + " with " + meshes);
+    return geoEntriesByLevel;
   }
 
   private void compact(Collection<List<MeshData>> meshes) {
@@ -475,13 +483,14 @@ public class AionLevelsProcessor {
     log.info("Created " + heightmaps.size() + " unique heightmaps and " + materials.size() + " unique material maps" + (skipped.isEmpty() ? "" : " (skipped " + skipped.size() + " levels with disabled terrain: " + skipped.stream().sorted().collect(Collectors.joining(", ")) + ")"));
   }
 
-  private void createGeoFiles(Path outputFolder, List<LevelData> levels) {
+  private void createGeoFiles(Path outputFolder, List<LevelData> levels, Map<LevelData, Map<String, List<GeoEntry>>> geoEntriesByLevel) {
     log.info("Generating geo files\r");
     Set<String> skipped = ConcurrentHashMap.newKeySet();
     AtomicInteger i = new AtomicInteger();
     levels.parallelStream().forEach(level -> {
       try {
-        if (createGeoFile(outputFolder, level)) {
+        Map<String, List<GeoEntry>> entriesByMesh = geoEntriesByLevel.getOrDefault(level, Collections.emptyMap());
+        if (createGeoFile(outputFolder, level, entriesByMesh)) {
           log.info("[" + i.incrementAndGet() + "/" + (levels.size() - skipped.size()) + "] " + level.levelName + ": " + level.levelId + ".geo Done\r");
         } else {
           skipped.add(level.levelId);
@@ -496,8 +505,7 @@ public class AionLevelsProcessor {
       log.warning(notGenerated + " file" + (notGenerated == 1 ? "" : "s") + " could not be generated.");
   }
 
-  private boolean createGeoFile(Path outputFolder, LevelData level) throws IOException {
-    Map<String, List<GeoEntry>> entriesByMesh = collectGeoEntries(level);
+  private boolean createGeoFile(Path outputFolder, LevelData level, Map<String, List<GeoEntry>> entriesByMesh) throws IOException {
     if (entriesByMesh.isEmpty()) {
       return false;
     }
@@ -522,8 +530,52 @@ public class AionLevelsProcessor {
     return true;
   }
 
-  private Map<String, List<GeoEntry>> collectGeoEntries(LevelData level) {
+  private Map<LevelData, Map<String, List<GeoEntry>>> collectGeoEntries(List<LevelData> levels, Map<String, List<MeshData>> availableMeshes,
+      AtomicInteger removedOrphans) {
+    Map<String, Vector3[]> meshBounds = new HashMap<>(disableOutOfBoundsFiltering ? 0 : availableMeshes.size());
+    if (!disableOutOfBoundsFiltering) {
+      for (Map.Entry<String, List<MeshData>> entry : availableMeshes.entrySet()) {
+        Vector3[] bounds = computeBounds(entry.getValue());
+        if (bounds != null)
+          meshBounds.put(entry.getKey(), bounds);
+      }
+    }
+
+    Map<LevelData, Map<String, List<GeoEntry>>> geoEntriesByLevel = new ConcurrentHashMap<>(levels.size());
+    AtomicInteger excludedOob = new AtomicInteger();
+    levels.parallelStream().forEach(level -> {
+      Map<String, List<GeoEntry>> entries = collectGeoEntries(level, meshBounds, excludedOob);
+      if (!entries.isEmpty())
+        geoEntriesByLevel.put(level, entries);
+    });
+    if (excludedOob.get() > 0) {
+      Set<String> referencedMeshes = new HashSet<>();
+      geoEntriesByLevel.forEach((level, entries) -> {
+        referencedMeshes.addAll(entries.keySet());
+        for (EntityEntry entry : level.entityEntries)
+          if (entry instanceof TownEntry townEntry && entries.containsKey(townEntry.mesh))
+            townEntry.getHigherLevelMeshNames().forEach(referencedMeshes::add);
+      });
+      int before = availableMeshes.size();
+      availableMeshes.keySet().retainAll(referencedMeshes);
+      removedOrphans.set(before - availableMeshes.size());
+      log.info("Excluded " + excludedOob.get() + " out-of-bounds entr" + (excludedOob.get() == 1 ? "y" : "ies"));
+    }
+    return geoEntriesByLevel;
+  }
+
+  private Map<String, List<GeoEntry>> collectGeoEntries(LevelData level, Map<String, Vector3[]> meshBounds, AtomicInteger excludedOob) {
     Map<String, List<GeoEntry>> entriesByMesh = new LinkedHashMap<>();
+    int worldXSize = level.terrain == null ? 0 : level.terrain.heightmapXSize * level.terrain.heightmapUnitSize;
+    int worldYSize = level.terrain == null ? 0 : level.terrain.heightmapYSize * level.terrain.heightmapUnitSize;
+    BiConsumer<String, GeoEntry> addEntry = (mesh, entry) -> {
+      if (!disableOutOfBoundsFiltering && isOutOfBounds(meshBounds.get(mesh), entry, worldXSize, worldYSize)) {
+        excludedOob.incrementAndGet();
+        log.fine(level + ": skipping out-of-bounds " + mesh + " at (" + entry.posX() + ", " + entry.posY() + ", " + entry.posZ() + ")");
+        return;
+      }
+      entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(entry);
+    };
 
     // brushes
     if (level.brushMeshData != null) {
@@ -532,7 +584,7 @@ public class AionLevelsProcessor {
         if (shouldSkip(mesh, level))
           continue;
         float[] m = entry.matrix;
-        entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+        addEntry.accept(mesh,
           new GeoEntry(m[3], m[7], m[11], m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], 1, 1, 1, // scale, always 1 in brushList
             entry.type.getId(), entry.eventType, (byte) 0));
       }
@@ -545,7 +597,7 @@ public class AionLevelsProcessor {
         if (shouldSkip(mesh, level))
           continue;
         Matrix4f m = Matrix4f.createRotationMatrix(entry.rotX, entry.rotY, entry.rotZ);
-        entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+        addEntry.accept(mesh,
           new GeoEntry(entry.x, entry.y, entry.z, m, entry.scale, entry.scale, entry.scale, entry.type.getId(), (short) 0, (byte) 0));
       }
     }
@@ -559,7 +611,7 @@ public class AionLevelsProcessor {
           if (m == null)
             m = houseEntry.getMatrix();
           byte typeId = mesh.equalsIgnoreCase(houseEntry.mesh) ? EntryType.HOUSE_DOOR.getId() : houseEntry.type.getId();
-          entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+          addEntry.accept(mesh,
             new GeoEntry(houseEntry.pos.x, houseEntry.pos.y, houseEntry.pos.z, m, houseEntry.scale.x, houseEntry.scale.y, houseEntry.scale.z, typeId,
               houseEntry.address, (byte) 0));
         }
@@ -569,7 +621,7 @@ public class AionLevelsProcessor {
           continue;
         short id = entry instanceof TownEntry townEntry ? (short) townEntry.townId : (short) entry.entityId;
         byte extra = entry instanceof TownEntry townEntry ? (byte) townEntry.level : (byte) 0;
-        entriesByMesh.computeIfAbsent(mesh, k -> new ArrayList<>()).add(
+        addEntry.accept(mesh,
           new GeoEntry(entry.pos.x, entry.pos.y, entry.pos.z, entry.getMatrix(), entry.scale.x, entry.scale.y, entry.scale.z, entry.type.getId(), id,
             extra));
       }
@@ -631,13 +683,17 @@ public class AionLevelsProcessor {
             Vector3[] initialBounds = loader.getInitialPhysicsBounds();
             if (initialBounds != null)
               doorInitialBounds.put(name, initialBounds);
-            doorMeshBounds.put(name, computeBounds(meshes));
+            Vector3[] meshBounds = computeBounds(meshes);
+            if (meshBounds != null)
+              doorMeshBounds.put(name, meshBounds);
             CgfLoader loaderState2 = loader.cloneAtTime(999999, file);
             List<MeshData> meshes2 = new ArrayList<>();
             loaderState2.traverseNodes(meshes2);
             String doorNameSecondaryState = name + "_state2";
             if (!meshes2.isEmpty() && availableMeshes.putIfAbsent(doorNameSecondaryState, meshes2) == null) {
-              doorMeshBounds.put(doorNameSecondaryState, computeBounds(meshes2));
+              Vector3[] meshBounds2 = computeBounds(meshes2);
+              if (meshBounds2 != null)
+                doorMeshBounds.put(doorNameSecondaryState, meshBounds2);
               if (BrushLstLoader.EVENT_MESHES.contains(name))
                 meshes2.forEach(mesh -> mesh.collisionIntention |= CollisionIntention.EVENT.getId());
               processedCgfs.add(doorNameSecondaryState);
@@ -764,13 +820,27 @@ public class AionLevelsProcessor {
     return physXY[2] < gridMinX || physXY[0] > gridMaxX || physXY[3] < gridMinY || physXY[1] > gridMaxY;
   }
 
+  private static boolean isOutOfBounds(Vector3[] bounds, GeoEntry e, float worldXSize, float worldYSize) {
+    if (bounds == null || worldXSize <= 0f || worldYSize <= 0f)
+      return false;
+    float[] xy = transformBoundsXY(bounds, e.m00(), e.m01(), e.m02(), e.m10(), e.m11(), e.m12(), e.posX(), e.posY(), e.scaleX(), e.scaleY(), e.scaleZ());
+    return xy[2] < 0f || xy[0] > worldXSize || xy[3] < 0f || xy[1] > worldYSize;
+  }
+
   private static float[] transformBoundsXY(Vector3[] bounds, Matrix4f m, Vector3 pos, Vector3 scale) {
+    return transformBoundsXY(bounds, m.m11, m.m21, m.m31, m.m12, m.m22, m.m32, pos.x, pos.y, scale.x, scale.y, scale.z);
+  }
+
+  private static float[] transformBoundsXY(Vector3[] bounds, float m00, float m01, float m02, float m10, float m11, float m12,
+      float posX, float posY, float scaleX, float scaleY, float scaleZ) {
     float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
     float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
     for (int i = 0; i < 8; i++) {
-      Vector3 c = new Vector3(bounds[i & 1].x * scale.x, bounds[(i >> 1) & 1].y * scale.y, bounds[(i >> 2) & 1].z * scale.z);
-      Vector3 w = Vector3.transform(c, m);
-      float x = w.x + pos.x, y = w.y + pos.y;
+      float cx = bounds[i & 1].x * scaleX;
+      float cy = bounds[(i >> 1) & 1].y * scaleY;
+      float cz = bounds[(i >> 2) & 1].z * scaleZ;
+      float x = cx * m00 + cy * m01 + cz * m02 + posX;
+      float y = cx * m10 + cy * m11 + cz * m12 + posY;
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
@@ -792,6 +862,8 @@ public class AionLevelsProcessor {
         if (v.z > maxZ) maxZ = v.z;
       }
     }
+    if (minX > maxX || minY > maxY || minZ > maxZ)
+      return null;
     return new Vector3[] { new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ) };
   }
 
