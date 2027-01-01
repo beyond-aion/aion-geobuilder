@@ -1384,46 +1384,19 @@ public final class Matrix4f implements Cloneable {
   }
 
   public static Matrix4f createRotationMatrix(float rotX, float rotY, float rotZ) {
-    Matrix4f rotaX = createRotationAroundX(rotX);
-    Matrix4f rotaY = createRotationAroundY(rotY);
-    Matrix4f rotaZ = createRotationAroundZ(rotZ);
-    return rotaX.mult(rotaY).mult(rotaZ);
-  }
-
-  private static Matrix4f createRotationAroundZ(float angle) {
-    Matrix4f matrix = new Matrix4f();
-    double radians = angle * ((float) Math.PI / 180f);
-    float num1 = (float) Math.cos(radians);
-    float num2 = (float) Math.sin(radians);
-    matrix.m11 = num1;
-    matrix.m12 = num2;
-    matrix.m21 = -num2;
-    matrix.m22 = num1;
-    return matrix;
-  }
-
-  private static Matrix4f createRotationAroundY(float angle) {
-    Matrix4f matrix = new Matrix4f();
-    double radians = angle * ((float) Math.PI / 180f);
-    float num1 = (float) Math.cos(radians);
-    float num2 = (float) Math.sin(radians);
-    matrix.m11 = num1;
-    matrix.m13 = -num2;
-    matrix.m31 = num2;
-    matrix.m33 = num1;
-    return matrix;
-  }
-
-  private static Matrix4f createRotationAroundX(float angle) {
-    Matrix4f matrix = new Matrix4f();
-    double radians = angle * ((float) Math.PI / 180f);
-    float num1 = (float) Math.cos(radians);
-    float num2 = (float) Math.sin(radians);
-    matrix.m22 = num1;
-    matrix.m23 = num2;
-    matrix.m32 = -num2;
-    matrix.m33 = num1;
-    return matrix;
+    if (rotX == 0f && rotY == 0f && rotZ == 0f)
+      return IDENTITY;
+    double rx = Math.toRadians(rotX);
+    double ry = Math.toRadians(rotY);
+    double rz = Math.toRadians(rotZ);
+    float cx = (float) Math.cos(rx), sx = (float) Math.sin(rx);
+    float cy = (float) Math.cos(ry), sy = (float) Math.sin(ry);
+    float cz = (float) Math.cos(rz), sz = (float) Math.sin(rz);
+    return new Matrix4f(
+      cy * cz, cy * sz, -sy, 0f,
+      sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy, 0f,
+      cx * sy * cz + sx * sz, cx * sy * sz - sx * cz, cx * cy, 0f,
+      0f, 0f, 0f, 1f);
   }
 
 }
