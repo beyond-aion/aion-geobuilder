@@ -63,6 +63,7 @@ public class EntityLoader {
           loadNameAnglePositionAndScale(node, entry);
           entry.mesh = PathSanitizer.sanitize(prop.getAttributeValue("fileLadderCGF"));
           entry.type = EntryType.PLACEABLE;
+          entry.preferBoneMesh = !entityClass.equalsIgnoreCase("AbyssArtifacts");
           entityEntries.add(entry);
         }
       } else if (entityClass.equalsIgnoreCase("BasicEntity")) {
@@ -75,6 +76,7 @@ public class EntityLoader {
             continue;
           }
           entry.entityId = 0; // basic entites have a static id but they are always spawned, so serverside spawning is not needed
+          entry.preferBoneMesh = true;
           loadNameAnglePositionAndScale(node, entry);
           String eventType = node.getAttributeValue("EventType");
           if (eventType != null && !eventType.isEmpty()) {

@@ -12,6 +12,7 @@ public class EntityEntry {
   public Vector3 angle, pos, scale;
   public String mesh;
   public EntryType type = EntryType.NONE;
+  public boolean preferBoneMesh;
 
   public Stream<String> getAllMeshNames() {
     return Stream.ofNullable(mesh);

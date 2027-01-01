@@ -182,10 +182,7 @@ public class CgfLoader {
           if (boneNames != null && boneNames.length > i) {
             entity.mesh.name = boneNames[i];
           }
-          String meshNameLowercase = entity.mesh.name.toLowerCase();
-          if (!meshNameLowercase.startsWith("fx") && !meshNameLowercase.contains("box")) {
-            boneEntities.add(entity);
-          }
+          boneEntities.add(entity);
         }
       }
     }
@@ -301,7 +298,7 @@ public class CgfLoader {
     if (collision != 0f && collision != 1f) {
       throw new IOException("expected 0.0 or 1.0 for collision flag but found: " + collision);
     }
-    if (collision == 1f) { // TODO: this might be wrong, materialIds 6-9 are not physical ingame yet we mark them?
+    if (collision == 1f) {
       result.isCollision = true;
     }
     bb.getFloat();
@@ -473,19 +470,35 @@ public class CgfLoader {
     }
   }
 
-  public void traverseNodes(List<MeshData> meshes) {
-    boolean hasCollidableSkillMaterialFaces = hasCollidableSkillMaterialFaces(nodes);
-    traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), null, hasCollidableSkillMaterialFaces);
+  public boolean hasCollidableBoneMeshes() {
     for (CgfBoneAnimData bone : bones) {
       for (CgfBoneEntity entity : bone.bones) {
+        if (entity.mesh != null && !entity.mesh.indices.isEmpty())
+          return true;
+      }
+    }
+    return false;
+  }
+
+  public void traverseNodes(List<MeshData> meshes) {
+    traverseNodeMeshes(meshes);
+    traverseBoneMeshes(meshes);
+  }
+
+  public void traverseNodeMeshes(List<MeshData> meshes) {
+    traverseNodesInternal(0, meshes, nodes, new Vector3(0, 0, 0), null, hasCollidableSkillMaterialFaces(nodes));
+  }
+
+  public void traverseBoneMeshes(List<MeshData> meshes) {
+    for (CgfBoneAnimData bone : bones) {
+      for (CgfBoneEntity entity : bone.bones) {
+        if (entity.mesh == null || entity.mesh.indices.isEmpty())
+          continue;
         Matrix4f matrix = new Matrix4f(entity.matrix[0], entity.matrix[1], entity.matrix[2], 0f,
           entity.matrix[3], entity.matrix[4], entity.matrix[5], 0f,
           entity.matrix[6], entity.matrix[7], entity.matrix[8], 0f,
           entity.matrix[9] / 100f, entity.matrix[10] / 100f, entity.matrix[11] / 100f, 1f);
-
-        if (entity.mesh != null && !entity.mesh.indices.isEmpty()) {
-          addMeshFaces(meshes, transform(entity.mesh.vertices, matrix), entity.mesh.indices, hasCollidableSkillMaterialFaces);
-        }
+        addMeshFaces(meshes, transform(entity.mesh.vertices, matrix), entity.mesh.indices, false);
       }
     }
   }

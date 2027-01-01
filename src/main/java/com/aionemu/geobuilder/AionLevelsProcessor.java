@@ -106,8 +106,13 @@ public class AionLevelsProcessor {
     oxipngLogger.addHandler(consoleHandler);
   }
 
+  private static final String BONE_MESH_SUFFIX = "_bone";
+
   private final Set<String> requiredCgfs = ConcurrentHashMap.newKeySet();
   private final Set<String> requiredDoorCgas = ConcurrentHashMap.newKeySet();
+  private final Set<String> nodeCgfs = ConcurrentHashMap.newKeySet();
+  private final Set<String> boneCgfs = ConcurrentHashMap.newKeySet();
+  private final Set<String> boneVariantCgfs = ConcurrentHashMap.newKeySet();
 
   private final Set<String> processedCgfs = ConcurrentHashMap.newKeySet();
   private final Set<String> emptyCgfs = ConcurrentHashMap.newKeySet();
@@ -226,6 +231,16 @@ public class AionLevelsProcessor {
     levels.parallelStream().forEach(level -> {
       parseLevelPak(level, houseAddresses);
       level.streamAllMeshFileNames().forEach(requiredCgfs::add);
+      if (level.brushMeshData != null)
+        level.brushMeshData.brushEntries.forEach(e -> nodeCgfs.add(level.brushMeshData.meshFileNames.get(e.meshIndex)));
+      if (level.objectMeshData != null)
+        level.objectMeshData.objectEntries.forEach(e -> boneCgfs.add(level.objectMeshData.meshFiles.get(e.meshIndex)));
+      for (EntityEntry entry : level.entityEntries) {
+        if (entry.preferBoneMesh)
+          boneCgfs.add(entry.mesh);
+        else if (!(entry instanceof DoorEntry))
+          entry.getAllMeshNames().forEach(nodeCgfs::add);
+      }
     });
     log.info("Found " + requiredCgfs.size() + " mesh references in " + levels.size() + " level" + (levels.size() == 1 ? "" : "s"));
   }
@@ -594,6 +609,8 @@ public class AionLevelsProcessor {
     if (level.objectMeshData != null) {
       for (ObjectEntry entry : level.objectMeshData.objectEntries) {
         String mesh = level.objectMeshData.meshFiles.get(entry.meshIndex);
+        if (boneVariantCgfs.contains(mesh))
+          mesh += BONE_MESH_SUFFIX;
         if (shouldSkip(mesh, level))
           continue;
         Matrix4f m = Matrix4f.createRotationMatrix(entry.rotX, entry.rotY, entry.rotZ);
@@ -616,8 +633,9 @@ public class AionLevelsProcessor {
               houseEntry.address, (byte) 0));
         }
       } else {
-        String mesh = entry instanceof DoorEntry doorEntry ? entry.mesh + doorEntry.suffix : entry.mesh;
-        if (shouldSkip(entry.mesh, level) || (!mesh.equals(entry.mesh) && shouldSkip(mesh, level)))
+        String mesh = entry instanceof DoorEntry doorEntry ? entry.mesh + doorEntry.suffix
+          : entry.preferBoneMesh && boneVariantCgfs.contains(entry.mesh) ? entry.mesh + BONE_MESH_SUFFIX : entry.mesh;
+        if (entry instanceof DoorEntry ? (shouldSkip(entry.mesh, level) || (!mesh.equals(entry.mesh) && shouldSkip(mesh, level))) : shouldSkip(mesh, level))
           continue;
         short id = entry instanceof TownEntry townEntry ? (short) townEntry.townId : (short) entry.entityId;
         byte extra = entry instanceof TownEntry townEntry ? (byte) townEntry.level : (byte) 0;
@@ -671,15 +689,39 @@ public class AionLevelsProcessor {
       if (!requiredCgfs.remove(name)) // not a required cgf or might also be a duplicate which has already been processed
         return;
       try {
+        boolean isDoor = requiredDoorCgas.contains(name);
+        boolean isNode = nodeCgfs.contains(name);
+        boolean isBone = boneCgfs.contains(name);
         CgfLoader loader = new CgfLoader();
         ByteBuffer file = pakFile.unpak(name);
-        loader.load(file);
+        loader.load(file, isDoor || isBone);
         List<MeshData> meshes = new ArrayList<>();
-        loader.traverseNodes(meshes);
+        boolean hasBoneMeshes = isBone && loader.hasCollidableBoneMeshes();
+        if (isDoor) {
+          loader.traverseNodes(meshes);
+        } else if (isNode) {
+          loader.traverseNodeMeshes(meshes);
+          if (isBone && hasBoneMeshes) {
+            List<MeshData> boneMeshes = new ArrayList<>();
+            loader.traverseBoneMeshes(boneMeshes);
+            String boneMeshName = name + BONE_MESH_SUFFIX;
+            if (!boneMeshes.isEmpty() && availableMeshes.putIfAbsent(boneMeshName, boneMeshes) == null) {
+              if (BrushLstLoader.EVENT_MESHES.contains(name))
+                boneMeshes.forEach(mesh -> mesh.collisionIntention |= CollisionIntention.EVENT.getId());
+              boneVariantCgfs.add(name);
+              processedCgfs.add(boneMeshName);
+              totalMeshes.incrementAndGet();
+            }
+          }
+        } else if (isBone && hasBoneMeshes) {
+          loader.traverseBoneMeshes(meshes);
+        } else {
+          loader.traverseNodeMeshes(meshes);
+        }
         if (meshes.size() > 0) {
           if (availableMeshes.putIfAbsent(name, meshes) != null) // should never happen
             throw new IOException("Duplicate mesh name: " + name);
-          if (requiredDoorCgas.contains(name)) {
+          if (isDoor) {
             Vector3[] initialBounds = loader.getInitialPhysicsBounds();
             if (initialBounds != null)
               doorInitialBounds.put(name, initialBounds);
