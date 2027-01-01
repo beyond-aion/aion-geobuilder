@@ -238,8 +238,28 @@ public class CgfLoader {
       for (int j = 0; j < matrix.length; j++) {
         matrix[j] = bb.getFloat();
       }
+      orthonormalize(matrix);
       boneInitialPos.add(i, matrix);
     }
+  }
+
+  private static void orthonormalize(float[] m) {
+    normalizeRow(m, 0);
+    float dot = m[0] * m[3] + m[1] * m[4] + m[2] * m[5];
+    for (int i = 0; i < 3; i++)
+      m[3 + i] -= dot * m[i];
+    normalizeRow(m, 3);
+    m[6] = m[1] * m[5] - m[2] * m[4];
+    m[7] = m[2] * m[3] - m[0] * m[5];
+    m[8] = m[0] * m[4] - m[1] * m[3];
+  }
+
+  private static void normalizeRow(float[] m, int offset) {
+    float length = (float) Math.sqrt(m[offset] * m[offset] + m[offset + 1] * m[offset + 1] + m[offset + 2] * m[offset + 2]);
+    if (length == 0f)
+      return;
+    for (int i = offset; i < offset + 3; i++)
+      m[i] /= length;
   }
 
   private void loadBoneNameList(CgfChunkHeader header, ByteBuffer bb) {
